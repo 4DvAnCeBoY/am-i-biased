@@ -1,0 +1,15 @@
+{
+  "name": "am-i-biased",
+  "description": "AmIBiased: a Claude Code plugin that catches the framing in your prompts that makes an AI agree with you, and helps you ask neutrally.",
+  "owner": {
+    "name": "4DvAnCeBoY",
+    "url": "https://github.com/4DvAnCeBoY"
+  },
+  "plugins": [
+    {
+      "name": "am-i-biased",
+      "source": "./",
+      "description": "Scores every prompt for the framing that pushes an AI toward agreeing with you, coaches you while you type with a one-click neutral rewrite, and reviews your past agent sessions"
+    }
+  ]
+}
