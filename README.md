@@ -20,7 +20,21 @@ From a shell instead:
 claude plugin install am-i-biased --marketplace 4DvAnCeBoY/am-i-biased
 ```
 
-In the Claude desktop app (Code tab, local session): the desktop app installs plugins only from marketplaces Claude Code already knows about, and it shares settings with the terminal. So add it once from a terminal with the shell command above (or `claude plugin marketplace add 4DvAnCeBoY/am-i-biased`), restart the desktop app, then click + next to the prompt box, choose Add plugins (or Plugins > Browse plugins) and pick am-i-biased. The desktop app needs bundled Claude Code 2.1.286 or newer to run plugin hooks modules; `/status` shows the version. Plugins do not run in WSL or cloud sessions, and in SSH sessions only when installed on the remote machine.
+### In the Claude app (chat and Code tab)
+
+In the Claude app or at claude.ai: **Customize → Plugins → Add → Add marketplace**, enter `4DvAnCeBoY/am-i-biased`, then install **am-i-biased**. That adds it to your Claude account, so it reaches the app's chat and its Code tab.
+
+What you get depends on where you use it:
+
+| | Claude app chat (desktop, web) | Code tab and Claude Code terminal |
+|---|---|---|
+| Bias check: Claude flags leading wording, shows a neutral version of your question and answers that | ✅ when you ask for advice or a decision, or say "check my question for bias" | ✅ |
+| Live underline and one-click neutral rewrite while you type | ❌ | ✅ |
+| Score for every prompt, note sent with biased prompts, `/bias` stats and `/bias scan` | ❌ | ✅ |
+
+Chat has no way for a plugin to see a message before it is sent, so the live coach runs only in Claude Code. In chat, the bias check is a skill: Claude uses it when your question asks for advice or a decision, and it is not guaranteed on every message. To make it always on in chat, add an instruction in Settings → Profile asking Claude to check your questions for bias first.
+
+The Code tab needs bundled Claude Code 2.1.286 or newer to run the live coach; `/status` shows the version. Plugins do not run in WSL or cloud sessions, and in SSH sessions only when installed on the remote machine.
 
 **Requirements.** Claude Code 2.1.332 or newer. The plugin is built on Claude Code's plugin hooks module API, which is in early access, so a future Claude Code release may need an update of the plugin.
 
