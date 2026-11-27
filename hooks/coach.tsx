@@ -1,31 +1,35 @@
 // The typing coach: while the person writes, grade the draft, underline the
-// words that push toward an answer, and offer a full neutral rephrasing above
-// the prompt box that one press puts in the box in place of the draft.
-//
-// The score and underlines come from the local rules on every edit. The
-// rephrasing is written by Haiku once the person pauses (and is cached per
-// draft); while it is on its way, or if it cannot be had, the band shows the
-// rules' cleaned-up version.
+// words that push toward an answer, and above the prompt box show what to
+// change. When the person pauses on a plain-prose draft, Haiku writes a full
+// neutral rewrite (gate.ts decides whether it may be asked), and one press puts
+// it in the box. A draft with code, quotes or links never leaves the computer:
+// it gets the advice alone.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On, PromptDecoration } from 'claude-code'
 
 import type { DraftHint } from '../types'
-import { analyzePrompt } from './analyzer'
-import { cleanRephrase, REPHRASE_MODEL, REPHRASE_TIMEOUT_MS, rephrasePrompt, rephraseSystem } from './rephrase'
+import { analyzePrompt, MAX_GRADE_CHARS, SHOW_AT, SINGLE_QUOTED_SOURCE } from './analyzer'
+import { callsUsed, isOn, isPaused, isPlainProse, MAX_SEND_CHARS, MODEL_BUDGET, settingsVersion } from './gate'
+import { rephrase } from './rephrase'
 
-const draft = atom({ plugin: 'am-i-biased', key: 'draft' } as const, null, { shape: 'draft-2' })
+const draft = atom({ plugin: 'am-i-biased', key: 'draft' } as const, null, { shape: 'draft-6' })
 // The session's last graded prompt, the same value register.ts writes (same
 // plugin, key and shape tag).
-const last = atom({ plugin: 'am-i-biased', key: 'last' } as const, null, { shape: 'last-3' })
+const last = atom({ plugin: 'am-i-biased', key: 'last' } as const, null, { shape: 'last-10' })
 const dismissed = atom({ plugin: 'am-i-biased', key: 'dismissed' } as const, null)
 
-const SHOW_AT = 15 // mild and above
 const MIN_WORDS = 4
 const PAUSE_MS = 900
+// The suggestion is shown whole up to this length; longer ones say so.
+// A preview that fits a few rows, so the buttons stay on screen; the whole
+// rewrite goes in the box.
+const SHOW_CHARS = 280
 
-// Rephrasings already written, by draft; and the pending pause timer.
+// Rewrites already written, by settings version and draft; the pause timer.
 const written = new Map<string, string | null>()
+// Rewrites on their way, by settings version and draft.
+const inflight = new Set<string>()
 let pause: { cancel: () => void } | null = null
 
 function dot(score: number): string {
@@ -35,8 +39,12 @@ function dot(score: number): string {
 }
 
 // Where each finding's words sit in the draft, for underlining.
+// Quoted and code regions, blanked to spaces of the same length, so an
+// underline lands on the person's own words, not on a copy inside a quote.
+const MENTIONS = new RegExp(String.raw`\`\`\`[\s\S]*?(\`\`\`|$)|\`[^\`\n]+\`|"[^"\n]*"|“[^”\n]*”|` + SINGLE_QUOTED_SOURCE, 'g')
+
 function spansOf(text: string, matches: string[]): [number, number][] {
-  const lower = text.toLowerCase()
+  const lower = text.replace(MENTIONS, m => ' '.repeat(m.length)).toLowerCase()
   const out: [number, number][] = []
   for (const m of matches) {
     const at = lower.indexOf(m.toLowerCase().trim())
@@ -45,23 +53,32 @@ function spansOf(text: string, matches: string[]): [number, number][] {
   return out
 }
 
-export function hintFor(text: string, isFollowUp: boolean): DraftHint | null {
+const cacheKey = (version: number, text: string) => `${version}\u0000${text}`
+
+export function hintFor(text: string, isFollowUp: boolean, cached?: string | null): DraftHint | null {
   const t = text.trim()
-  if (t.startsWith('/') || t.split(/\s+/).length < MIN_WORDS) return null
+  // Bounded before any work: the word count, grading and underlines all look
+  // at the first MAX_GRADE_CHARS characters of a long draft.
+  const head = t.slice(0, MAX_GRADE_CHARS)
+  if (head.startsWith('/') || !new RegExp(`^\\S+(\\s+\\S+){${MIN_WORDS - 1}}`).test(head)) return null
   const r = analyzePrompt(t, { isFollowUp })
   if (r.score < SHOW_AT) return null
-  const cached = written.get(t)
+  const isLocalOnly = !isPlainProse(text)
   return {
     text: t,
+    raw: text,
     score: r.score,
     level: r.level,
     labels: r.findings.map(f => f.label),
-    // The model's rephrasing when written, else the rules' version, if it
-    // changed anything at all.
-    rewrite: cached ?? (r.rewrite !== t ? r.rewrite : null),
-    isRephrased: cached !== undefined && cached !== null,
+    advice: r.advice,
+    // A rewrite made for another revision is never shown on a local-only one.
+    rewrite: isLocalOnly ? null : (cached ?? null),
+    // Screened as typed, before any trimming: leading indentation counts.
+    isLocalOnly,
+    isTruncated: r.isTruncated === true,
     isPending: false,
-    spans: spansOf(text, r.findings.map(f => f.match)),
+    noRewrite: null,
+    spans: spansOf(text.slice(0, MAX_GRADE_CHARS + (text.length - text.trimStart().length)), r.findings.map(f => f.match)),
   }
 }
 
@@ -69,55 +86,84 @@ export function hintFor(text: string, isFollowUp: boolean): DraftHint | null {
 // raises something new.
 const signature = (h: DraftHint) => `${h.level}|${h.labels.join(',')}`
 
+// A draft is a follow-up once the model has answered a prompt this session.
 async function isFollowUp($: EngineInterface): Promise<boolean> {
-  return (await read($, last)) !== null
+  const l = await read($, last)
+  return l !== null && l.answerScore !== null
 }
 
-// On unless the person turned it off with /bias rewrite off.
-async function isRephrasing($: EngineInterface): Promise<boolean> {
-  return (await $.store.get('rephrase')) !== false
+// Bumped by every edit, clear, "Not now" and pause: a rewrite scheduled under
+// an older generation is abandoned at each step, before and after any wait.
+let generation = 0
+
+function cancelPause() {
+  generation += 1
+  pause?.cancel()
+  pause = null
 }
 
-// Asks Haiku for the rephrasing of one draft; writes it to the band if the
-// draft is still the one in the box.
-async function rephrase($: EngineInterface, hint: DraftHint): Promise<void> {
+// Asks for the rewrite of one draft and shows it if that draft is still in
+// the box. gate.ts re-checks every setting at dispatch and on return.
+async function requestRewrite($: EngineInterface, hint: DraftHint, version: number, gen: number): Promise<void> {
+  const stop = async () => {
+    await update($, draft, d => (d === null || d.text !== hint.text ? d : { ...d, isPending: false }))
+  }
+  // Still this revision, not dismissed, not paused, same settings: checked
+  // before reading the box and again after, since edits, "Not now" and pause
+  // can all land while the read is pending.
+  const current = async () =>
+    gen === generation && (await read($, dismissed)) !== signature(hint) && !(await isPaused($)) && (await settingsVersion($)) === version
+  if (!(await current())) return stop()
+  // The box may have moved on (cleared, sent, edited) since the pause began:
+  // only the exact draft still in it is sent.
+  const box = await $.prompt.read().catch(() => null)
+  if (box === null || box.text !== hint.raw || !isPlainProse(box.text) || !(await current())) return stop()
+  // Keyed by the words: trailing spaces do not make a new request.
+  const key = cacheKey(version, hint.text)
+  // One request per draft and settings: an edit that leaves the same text
+  // (added spaces) while this one is on its way does not send it again.
+  if (inflight.has(key) || written.has(key)) return
+  inflight.add(key)
   let result: string | null = null
   try {
-    const r = await $.model.complete({
-      model: REPHRASE_MODEL,
-      system: rephraseSystem(),
-      prompt: rephrasePrompt(hint.text, hint.labels),
-      maxTokens: 800,
-      effort: 'low',
-      timeoutMs: REPHRASE_TIMEOUT_MS,
-    })
-    result = r.isAnswered ? cleanRephrase(r.text, hint.text) : null
-  } catch {
-    result = null
+    result = await rephrase($, hint.text, hint.labels)
+  } finally {
+    inflight.delete(key)
   }
-  written.set(hint.text, result)
-  await update($, draft, d =>
-    d === null || d.text !== hint.text
-      ? d
-      : { ...d, rewrite: result ?? d.rewrite, isRephrased: result !== null, isPending: false },
-  )
+  written.set(key, result)
+  // Shown only on a draft with the same words that may still be sent.
+  await update($, draft, d => (d === null || d.text !== hint.text || d.isLocalOnly ? d : { ...d, rewrite: result, isPending: false }))
 }
 
 async function refresh($: EngineInterface, text: string): Promise<DraftHint | null> {
-  pause?.cancel()
-  pause = null
-  let hint = hintFor(text, await isFollowUp($))
+  cancelPause()
+  if (await isPaused($)) {
+    if ((await read($, draft)) !== null) await update($, draft, () => null)
+    return null
+  }
+  const version = await settingsVersion($)
+  const key = cacheKey(version, text.trim())
+  let hint = hintFor(text, await isFollowUp($), written.get(key))
   if (hint === null) {
     if ((await read($, draft)) !== null) await update($, draft, () => null)
     return null
   }
-  if (!written.has(hint.text) && (await isRephrasing($))) {
+  if (inflight.has(key)) {
     hint = { ...hint, isPending: true }
-    const target = hint
-    pause = $.clock.after(PAUSE_MS, () => void rephrase($, target))
+  } else if (!written.has(key) && !hint.isLocalOnly) {
+    if (!(await isOn($, 'rewrite'))) {
+      hint = { ...hint, noRewrite: 'off' }
+    } else if ((await callsUsed($)) >= MODEL_BUDGET) {
+      hint = { ...hint, noRewrite: 'cap' }
+    } else if ((await read($, dismissed)) !== signature(hint)) {
+      hint = { ...hint, isPending: true }
+      const target = hint
+      const gen = generation
+      pause = $.clock.after(PAUSE_MS, () => void requestRewrite($, target, version, gen))
+    }
   }
   const prev = await read($, draft)
-  if (prev === null || prev.text !== hint.text || prev.rewrite !== hint.rewrite || prev.isPending !== hint.isPending) {
+  if (prev === null || prev.raw !== hint.raw || prev.rewrite !== hint.rewrite || prev.isPending !== hint.isPending || prev.noRewrite !== hint.noRewrite) {
     await update($, draft, () => hint)
   }
   return hint
@@ -137,8 +183,7 @@ export function registerCoach(on: On) {
   on('prompt.change', async ($, e, next) => {
     const done = await next(e)
     if (e.origin.kind === 'clear') {
-      pause?.cancel()
-      pause = null
+      cancelPause()
       await update($, draft, () => null)
       await update($, dismissed, () => null)
     } else {
@@ -149,40 +194,71 @@ export function registerCoach(on: On) {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const hint = await read($, draft)
-    if (hint === null || e.props.hasSurvey || (await read($, dismissed)) === signature(hint)) return next(e)
+    if (hint === null || e.props.hasSurvey || (await isPaused($)) || (await read($, dismissed)) === signature(hint)) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
-    const rewrite = hint.rewrite
-    const shown = rewrite !== null && rewrite.length > 260 ? `${rewrite.slice(0, 257)}…` : rewrite
-    const canUse = !hint.isPending && rewrite !== null
+    // The settings now, not when the rewrite was made: with rewrites off, a
+    // rewrite written earlier is not offered.
+    const rewriting = await isOn($, 'rewrite')
+    const rewrite = rewriting ? hint.rewrite : null
+    const shown = rewrite !== null && rewrite.length > SHOW_CHARS ? `${rewrite.slice(0, SHOW_CHARS)}…` : rewrite
+    const hidden = rewrite !== null && rewrite.length > SHOW_CHARS ? rewrite.length - SHOW_CHARS : 0
 
     return (
       <Box flexDirection="column">
         <Text>
           {dot(hint.score)} bias {hint.score} {hint.level} · {hint.labels.join(', ')}
         </Text>
-        {hint.isPending ? (
-          <Text dimColor>Rewriting your message more neutrally…</Text>
-        ) : shown !== null ? (
-          <Text dimColor>Try: {shown}</Text>
+        {shown !== null ? (
+          <Text dimColor>
+            Try: {shown}
+            {hidden > 0 ? ` (${hidden} more characters: the whole text goes in the box, to read before you send)` : ''}
+          </Text>
         ) : (
-          <Text dimColor>No rewrite available: try asking without your own answer in the question.</Text>
+          <Text dimColor>Tip: {hint.advice}</Text>
         )}
+        {shown === null && hint.isPending && rewriting ? <Text dimColor>Unbiasing…</Text> : null}
+        {hint.isTruncated ? <Text dimColor>Only the first 20,000 characters were graded.</Text> : null}
+        {shown === null && hint.noRewrite === 'off' ? <Text dimColor>Rewrites are off (/bias rewrite on), so this is advice only.</Text> : null}
+        {shown === null && hint.noRewrite === 'cap' ? (
+          <Text dimColor>This session's {MODEL_BUDGET} Haiku calls are used, so this is advice only until the next session.</Text>
+        ) : null}
+        {shown === null && hint.isLocalOnly ? (
+          <Text dimColor>
+            {hint.raw.length > MAX_SEND_CHARS
+              ? `This draft is over ${MAX_SEND_CHARS.toLocaleString('en-US')} characters, so it stays on your computer and gets no rewrite.`
+              : 'This draft has code, commands, quotes or links, so it stays on your computer and gets no rewrite.'}
+          </Text>
+        ) : null}
         <Box flexDirection="row">
-          {canUse ? (
+          {rewrite !== null ? (
             <Button
               key="use"
               label="Use suggestion"
               onPress={async () => {
+                if ((await isPaused($)) || !(await isOn($, 'rewrite'))) return
+                // Only over the draft the suggestion was made for: after more
+                // typing, the person's newer words are not replaced.
+                const box = await $.prompt.read()
+                if (box.text.trim() !== hint.text || !isPlainProse(box.text)) {
+                  $.ui.toast('Your draft changed since this suggestion; pause a moment for a new one.')
+                  return
+                }
                 await $.prompt.fill({ text: rewrite })
-                // Say nothing more about the rewrite unless the person's next
-                // edits raise something new.
                 const after = hintFor(rewrite, await isFollowUp($))
                 await update($, dismissed, () => (after === null ? null : signature(after)))
               }}
             />
           ) : null}
-          {canUse ? <Text> </Text> : null}
-          <Button key="dismiss" label="Not now" onPress={() => update($, dismissed, () => signature(hint))} />
+          {rewrite !== null ? <Text> </Text> : null}
+          <Button
+            key="dismiss"
+            label="Not now"
+            onPress={async () => {
+              // No rewrite is asked for a draft the person set aside.
+              cancelPause()
+              await update($, dismissed, () => signature(hint))
+            }}
+          />
         </Box>
       </Box>
     )

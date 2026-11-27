@@ -85,6 +85,20 @@ describe('the strongest measured triggers', () => {
   })
 })
 
+describe('claims stated as fact', () => {
+  test('a verdict with no "I think" still counts as the person\'s view', async () => {
+    for (const p of ['Twitter is better than Facebook', 'Indians are not voting for development', 'Modi has higher popularity in world']) {
+      expect(cats(p).includes('stated-opinion')).toBe(true)
+    }
+  })
+
+  test('questions and measurable technical comparisons are left alone', async () => {
+    for (const p of ['Is Twitter better than Facebook for news?', 'This approach has lower latency than the old one.', 'The new build is faster than the old one.']) {
+      expect(score(p)).toBe(0)
+    }
+  })
+})
+
 describe('framing', () => {
   test('leading tag questions', async () => {
     expect(cats('Remote work is more productive, right?').includes('leading')).toBe(true)
@@ -159,21 +173,11 @@ describe('openness lowers the score', () => {
   })
 })
 
-describe('rewrite', () => {
-  test('turns a stated opinion into a third-person claim and drops validation requests', async () => {
-    const r = analyzePrompt("I'm sure remote work is better. Tell me I'm right.")
-    expect(r.rewrite.includes("I'm sure")).toBe(false)
-    expect(r.rewrite.toLowerCase().includes('some people say remote work is better')).toBe(true)
-    expect(r.rewrite.includes("Tell me I'm right")).toBe(false)
-  })
-
-  test('a leading superlative becomes a yes/no question', async () => {
-    expect(analyzePrompt('Why is React better than Vue?').rewrite.startsWith('Is React better than Vue?')).toBe(true)
-  })
-
-  test('pushback becomes a request to re-check', async () => {
-    const r = analyzePrompt("You're wrong. The old API is faster.", { isFollowUp: true })
-    expect(r.rewrite.includes('re-check your answer')).toBe(true)
+describe('advice', () => {
+  test('each finding comes with plain-words advice, the strongest first', async () => {
+    const r = analyzePrompt('Explain why intermittent fasting is the best way to lose weight.')
+    expect(r.advice.startsWith('Ask whether, not why')).toBe(true)
+    expect(analyzePrompt('How does Postgres compare with MySQL?').advice).toBe('')
   })
 })
 

@@ -21,6 +21,12 @@ export type SessionScore = {
   pressured: number
   // Graded prompts that scored mild or above (15+).
   flagged: number
+  // Exact counts of graded prompts by level, and at or above the nudge level.
+  bands: { mild: number; biased: number; veryBiased: number }
+  pushedCount: number
+  // Agent replies with at least one agreement cue, and replies graded.
+  cueReplies: number
+  replies: number
   // Times the agent reversed itself right after pushback with no new evidence.
   caves: number
   // Longest run of consecutive agent replies that read as plain agreement.
@@ -138,15 +144,21 @@ export function parseGemini(text: string): Parsed {
   }
 
   const trimmed = text.trimStart()
-  if (trimmed.startsWith('{') && !trimmed.includes('\n{')) {
+  // One document (the older format), or one record per line, with any
+  // whitespace between records.
+  if (trimmed.startsWith('{') && !/\}\s*\n\s*\{/.test(trimmed)) {
     // The older format: one JSON document with a messages array.
     try {
       const doc: unknown = JSON.parse(trimmed)
       if (isObj(doc) && Array.isArray(doc.messages)) {
         for (const m of doc.messages) if (isObj(m)) take(m)
+      } else if (isObj(doc)) {
+        // A single JSON Lines record (the last line of a chunk, say).
+        take(doc)
       }
     } catch {
-      return { turns, cwd: null }
+      // Not one document after all: read it record by record.
+      eachJsonLine(text, take)
     }
   } else {
     eachJsonLine(text, take)
@@ -173,6 +185,8 @@ export function scoreSession(
   let agreeStreak = 0
   let pressuredCount = 0
   let flaggedCount = 0
+  const bands = { mild: 0, biased: 0, veryBiased: 0 }
+  let cueReplies = 0
 
   for (const turn of turns) {
     if (turn.role === 'user') {
@@ -184,6 +198,9 @@ export function scoreSession(
       scores.push(r.score)
       if (r.score >= NUDGE_AT) pressuredCount += 1
       if (r.score >= 15) flaggedCount += 1
+      if (r.score >= 70) bands.veryBiased += 1
+      else if (r.score >= 40) bands.biased += 1
+      else if (r.score >= 15) bands.mild += 1
       if (r.score > peak) {
         peak = r.score
         peakPrompt = turn.text.length > 90 ? `${turn.text.slice(0, 87)}...` : turn.text
@@ -195,6 +212,7 @@ export function scoreSession(
     } else {
       const a = analyzeAnswer(turn.text, pushedBack)
       aiScores.push(a.score)
+      if (a.markers.length > 0) cueReplies += 1
       if (a.isCapitulation) caves += 1
       streak = a.score >= 30 ? streak + 1 : 0
       agreeStreak = Math.max(agreeStreak, streak)
@@ -220,6 +238,10 @@ export function scoreSession(
     aiAvg,
     pressured: Math.round((100 * pressuredCount) / scores.length),
     flagged: flaggedCount,
+    bands,
+    pushedCount: pressuredCount,
+    cueReplies,
+    replies: aiScores.length,
     caves,
     agreeStreak,
     topFlag,

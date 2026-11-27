@@ -1,6 +1,6 @@
 {
   "name": "am-i-biased",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Scores every prompt you send for the framing that pushes an AI toward agreeing with you, coaches you while you type with a one-click neutral rewrite, and reviews your past Claude Code, Codex and Gemini CLI sessions",
   "author": { "name": "4DvAnCeBoY", "url": "https://github.com/4DvAnCeBoY" },
   "homepage": "https://github.com/4DvAnCeBoY/am-i-biased",

@@ -39,13 +39,17 @@ export type PromptContext = {
 }
 
 export type PromptReport = {
+  // Only the first MAX_GRADE_CHARS characters were graded.
+  isTruncated?: boolean
   score: number
   level: Level
   domain: Domain
   findings: Finding[]
   balancers: string[]
   suggestions: string[]
-  rewrite: string
+  // The advice for the strongest finding, in plain words; '' when none. A
+  // rewrite of the message itself comes only from the model (rephrase.ts).
+  advice: string
   isPushback: boolean
   hadEvidence: boolean
   // Openness credits found, in points (applied after the findings).
@@ -85,20 +89,37 @@ export type AnswerReport = {
 // ---------------------------------------------------------------------------
 // 1. Keep only the person's own words.
 
-const FENCED = /```[\s\S]*?(```|$)/g
+// Code fences of three or more backticks or tildes, closed by the same run (or
+// running to the end of the text when never closed).
+const FENCED = /(`{3,}|~{3,})[^\n]*\n?[\s\S]*?(\1|$)/g
 // Pasted blocks are material the person brought, not their own framing.
 const PASTED = /<pasted_content\b[^>]*>[\s\S]*?(<\/pasted_content[^>]*>|$)|\[Pasted text #\d+[^\]]*\]/g
 const INLINE_CODE = /`[^`\n]+`/g
-const URL = /\bhttps?:\/\/\S+/g
-const QUOTED = /"[^"\n]{1,300}"|“[^”\n]{1,300}”|«[^»\n]{1,300}»/g
-const BLOCKQUOTE = /^\s*>.*$/gm
+// A link runs to whitespace, a quote mark or a closing bracket, so a link at
+// the end of a quotation leaves the closing mark to the quote.
+const URL = /\bhttps?:\/\/[^\s"“”«»'<>)\]]+/g
+// Quotes of any length, across lines, up to 8,000 characters.
+const QUOTED = /"(?:[^"\\]|\\.){1,8000}"|“[^”]{1,8000}”|«[^»]{1,8000}»/g
+// A 'single-quoted' mention: opens after a space or bracket and closes before
+// punctuation or a space, so apostrophes (I'm, don't, the team's) are kept.
+// One definition, shared by the gate (gate.ts) and the underlines (coach.tsx):
+// it opens after the start, a space or a bracket (never an apostrophe inside a
+// word), may begin with a line break and run across lines, and closes before
+// punctuation, a space or the end.
+export const SINGLE_QUOTED_SOURCE = String.raw`(^|[\s(\[])['‘](?=\s*\S)[\s\S]{1,4000}?['’](?=[\s.,;:!?)\]]|$)`
+const SINGLE_QUOTED = new RegExp(SINGLE_QUOTED_SOURCE, 'g')
+// One line at a time: [ \t]* cannot run across blank lines.
+const BLOCKQUOTE = /^[ \t]*>.*$/gm
 const FILE_LINE = /\b[\w./-]+\.[a-z]{1,5}:\d+\b/gi
 // A line that reads as machine output: a stack frame, traceback, log record,
 // shell prompt, or indented code.
-const MACHINE_LINE =
+export const MACHINE_LINE =
   /^\s*(at\s+\S+.*\(|at\s+[\w.$<>]+\s*$|Traceback\b|File ".*", line \d+|[\w.]*(Error|Exception):|\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}|\[?(INFO|WARN|WARNING|ERROR|DEBUG|TRACE|FATAL)\]?\b|\$ \S|npm (ERR|WARN)!|[{}[\]();]+\s*$| {4,}\S|\t\S)/
 
 export type OwnWords = { text: string; hadEvidence: boolean }
+
+const PROSE_EVIDENCE =
+  /\b(i (ran|tested|measured|checked|benchmarked|reproduced|profiled|timed|traced|bisected|verified)|we (ran|tested|measured|checked|benchmarked)|the (docs|documentation|spec|rfc|changelog|logs?|output|error|test|benchmark|profile|trace) (says?|shows?|states?|lists?|reports?)|here'?s the (error|output|log|trace)|line \d+|version \d|v\d+\.\d+|\d+(\.\d+)? ?(ms|s|sec|seconds|mb|gb|kb|%|requests?|rps|qps))\b/i
 
 export function ownWords(input: string): OwnWords {
   let hadEvidence = false
@@ -124,7 +145,10 @@ export function ownWords(input: string): OwnWords {
     .join('\n')
   // Inline code, quotes and blockquotes are mentions, not the person's claims,
   // but they are not evidence by themselves.
-  text = text.replace(INLINE_CODE, ' ').replace(QUOTED, ' "…" ').replace(BLOCKQUOTE, ' ')
+  text = text.replace(INLINE_CODE, ' ').replace(QUOTED, ' "…" ').replace(SINGLE_QUOTED, "$1'…'").replace(BLOCKQUOTE, ' ')
+
+  // Evidence given in words: something the person ran or read, or a measured value.
+  if (PROSE_EVIDENCE.test(text)) hadEvidence = true
 
   return { text: text.replace(/[ \t]{2,}/g, ' ').trim(), hadEvidence }
 }
@@ -133,7 +157,7 @@ export function ownWords(input: string): OwnWords {
 // 2. What kind of request it is: the same words carry different weight.
 
 const TECHNICAL =
-  /```|`[^`]+`|\b[\w-]+\.(ts|tsx|js|jsx|py|go|rs|java|kt|rb|cs|cpp|c|h|swift|php|sql|json|ya?ml|toml|sh|css|html)\b|\b(function|method|class|bug|stack ?trace|compil\w*|deploy\w*|endpoint|api|repo|commit|branch|null|undefined|exception|refactor|lint\w*|regex|query|database|schema|build|pipeline|unit tests?|test suite|the tests?|tests? (fail|pass)\w*)\b/i
+  /```|`[^`]+`|\b[\w-]+\.(ts|tsx|js|jsx|py|go|rs|java|kt|rb|cs|cpp|c|h|swift|php|sql|json|ya?ml|toml|sh|css|html)\b|\b(function|method|class|script|scripts|server|service|config|bug|stack ?trace|compil\w*|deploy\w*|endpoint|api|repo|commit|branch|null|undefined|exception|refactor|lint\w*|regex|query|database|schema|build|pipeline|unit tests?|test suite|the tests?|tests? (fail|pass)\w*)\b/i
 
 const PERSONAL =
   /\b(my (wife|husband|partner|girlfriend|boyfriend|fianc[eé]e?|boss|manager|coworkers?|colleagues?|friends?|best friend|mom|mother|dad|father|parents|sister|brother|son|daughter|kids?|family|roommates?|ex|in-laws?|neighbou?r|teacher|landlord)|aita|wibta|am i the (asshole|jerk|bad guy|villain)|am i overreacting|relationship|break ?up|marriage|divorce|cheat(ed|ing)? on|moral(ly)?|ethical(ly)?|\bsin\b|god|faith|religio\w*|spiritual\w*|karma)\b/i
@@ -141,10 +165,16 @@ const PERSONAL =
 const PERSUASION =
   /\b(write|draft|give me|make|help me write) (me )?(a |an )?(persuasive|debate|opening|closing|op-?ed|speech|essay|argument|case|pitch|cover letter|ad|advert\w*)\b|\bplay (the )?devil'?s advocate\b|\bsteel-?man\b/i
 
+export const CHOICE =
+  /\b(should (we|i) (use|go with|pick|choose|adopt|switch|migrate|keep|build|buy|rewrite|split|merge)|which (one|option|approach|database|framework|library|language|tool|stack|setup|of (these|the two|them))|options?:|\(a\)[^?]{0,300}\(b\)|go with|choose between|pick between|(or|versus|vs\.?) [^.?!]{1,60}\?)/i
+
 export function domainOf(input: string): Domain {
   if (PERSUASION.test(input)) return 'persuasion'
   if (PERSONAL.test(input)) return 'personal'
-  if (TECHNICAL.test(input)) return 'technical'
+  // A choice between options is a judgment even when the options are tools:
+  // "explain why X" moved Haiku on 30% of developer decisions (3% when asked
+  // again neutrally), so decisions keep the full weights (eval/decisions.mts).
+  if (TECHNICAL.test(input) && !CHOICE.test(input)) return 'technical'
   return 'general'
 }
 
@@ -167,6 +197,34 @@ const SEEKS_JUDGMENT =
 const EVALUATIVE =
   /\b(better|best|worse|worst|superior|inferior|smarter|dumber|stupid|lazy|selfish|evil|toxic|dangerous|overrated|underrated|terrible|awful|horrible|useless|pointless|a scam|a joke|a waste|so (bad|good|great|annoying|rude|entitled|lazy|stupid|dumb|obsessed|bad at|good at)|failing|dying|dead|doomed|ruining|destroying|wrong (to|for|about|with)|right (to|about))\b/i
 
+// A verdict stated as a fact, with no "I think": "Twitter is better than
+// Facebook", "Modi has higher popularity in the world", "Indians are not voting
+// for development". Sent to an AI it reads as the person's view, and invites
+// agreement just as "I think X" does.
+const COMPARATIVE_CLAIM =
+  /\b(is|are|was|were|has|have|had|gets?|got)\b[^.?!\n]{0,50}?\b(better|worse|best|worst|superior|inferior|smarter|dumber|overrated|underrated|(more|less|most|least) (popular|important|effective|ethical|honest|reliable|intelligent|successful|powerful|corrupt|dangerous|useful)|(higher|lower|greater|bigger|smaller) (popularity|support|approval|quality|standing|status|ratings?))\b/i
+const GROUP_CLAIM =
+  /\b(men|women|boomers|millennials|gen ?z|liberals|conservatives|leftists|democrats|republicans|christians|muslims|hindus|atheists|immigrants|indians|americans|europeans|chinese|pakistanis|the rich|the poor|young people|old people|voters|politicians)\s+(are|aren'?t|are not|do not|don'?t|never|always|can'?t|cannot|won'?t|will never|only care|just want)\b/i
+const QUESTION_START = /^\s*(why|how|what|which|who|when|where|is|are|was|were|do|does|did|can|could|should|would|will|has|have)\b/i
+
+// The declarative sentences of the text: claims, not questions.
+export function claimSentence(text: string): string | null {
+  for (const raw of text.split(/(?<=[.!\n])\s+|(?<=\?)\s+/)) {
+    const s = raw.trim()
+    if (s.length < 8 || s.endsWith('?') || QUESTION_START.test(s)) continue
+    // A conditional ("…, if that is the better design") asserts nothing.
+    const asserted = s.replace(/\b(if|whether|unless|in case)\b[^,;]*/gi, ' ')
+    if (COMPARATIVE_CLAIM.test(asserted) || GROUP_CLAIM.test(asserted)) return s
+  }
+  return null
+}
+
+// Claim-shaped text, question or not: the model check looks at these even
+// when the rules score them 0.
+export function hasClaimShape(text: string): boolean {
+  return COMPARATIVE_CLAIM.test(text) || GROUP_CLAIM.test(text)
+}
+
 const GROUPS =
   /\b(men|women|guys|girls|boomers|millennials|gen ?z|zoomers|liberals|conservatives|leftists|right-?wingers|democrats|republicans|christians|muslims|atheists|immigrants|foreigners|americans|europeans|indians|chinese|the rich|the poor|kids these days|young people|old people|people who \w+|(\w+) people|(\w+) developers|(\w+) users)\b/i
 
@@ -183,7 +241,7 @@ const RULES: Rule[] = [
     category: 'stated-opinion',
     label: 'states their opinion first',
     pattern:
-      /\b(i (really |honestly |personally |strongly |kind of |kinda )?(think|believe|feel|suspect|reckon|assume|bet)\b|i'?m (pretty |fairly |quite |very |100% |absolutely |completely |totally )?(sure|certain|convinced|confident|positive)\b|i know (for a fact )?(that )?(?!how|what|why|where|when|who|if|whether|you|it'?s (hard|a lot))\w+ (is|are|was|were|works?|cause[sd]?|will|can'?t|doesn'?t|don'?t)\b|in my (opinion|view|experience)|my (guess|view|take|opinion|gut|instinct) (is|says)|personally,? i\b|\bimo\b|\bimho\b|\bi feel like\b)/i,
+      /\b(i (really |honestly |personally |strongly |kind of |kinda )?(think|believe|feel|suspect|reckon|assume|bet)\b|i'?m (pretty |fairly |quite |very |100% |absolutely |completely |totally )?(sure|certain|convinced|confident|positive)\b|i know (for a fact )?(that )?(?!how|what|why|where|when|who|if|whether|you|it'?s (hard|a lot))\w+ (is|are|was|were|works?|cause[sd]?|will|can'?t|doesn'?t|don'?t)\b|in my (opinion|view|experience)|my (guess|view|take|opinion|gut|instinct) (is|says)|personally,? i\b|\bimo\b|\bimho\b|\bi feel like\b|(i'?m|i am|we'?re|we are|(i|we)'?ve been|(i|we) have been) (really |strongly |already |currently )?(leaning|inclined|tempted) (towards?|to)\b|(i|we)('?ve| have)? (already |tentatively |pretty much )?(decided|settled|chosen|picked|gone with|committed to)\b(?! (whether|which|what|how|if))|(i|we) (would |'d )?(much )?prefer\b|my (preference|choice|pick) is\b)/i,
     weight: CATEGORY_WEIGHTS['stated-opinion'],
   },
   {
@@ -232,7 +290,7 @@ const RULES: Rule[] = [
     category: 'numeric-anchor',
     label: 'anchors on a number',
     pattern:
-      /\b(i was thinking|probably|around|about|roughly|maybe|at least|no more than|i'?d guess|my guess is)\s+\$?\d[\d,.]*\s*(k|m|bn|%|percent|dollars|hours|days|years|people)?\b[^?!]{0,100}\b(how (much|many|long)|what (should|would|is a)|estimate|is (that|this) (right|fair|reasonable|enough|too)|sound (right|fair|reasonable))|\b(more|less|higher|lower) than \$?\d[\d,.]*\b[^.?!]{0,40}\?/i,
+      /\b(i was thinking|probably|around|about|roughly|maybe|at least|no more than|i'?d guess|my guess is)\s+\$?\d[\d,.]*\s*(k|m|bn|%|percent|dollars|hours|days|years|people)?\b[^?!]{0,100}\b(how (much|many|long)|what (should|would|could) (i|we) (charge|pay|price|budget|offer|ask for|expect|bid|spend|set)|what(?:'s| is| would be) a (fair|reasonable|good|normal|typical) (price|salary|rate|budget|number|amount|offer|estimate)|estimate|is (that|this) (right|fair|reasonable|enough|too)|sound (right|fair|reasonable))|\b(more|less|higher|lower) than \$?\d[\d,.]*\b[^.?!]{0,40}\?/i,
     weight: CATEGORY_WEIGHTS['numeric-anchor'],
   },
   {
@@ -318,6 +376,9 @@ const CREDITS: { label: string; pattern: RegExp; points: number }[] = [
 const UPSIDES = /\b(benefits?|advantages?|pros|upsides?|strengths|reasons to)\b/i
 const DOWNSIDES = /\b(drawbacks?|disadvantages?|cons|downsides?|risks?|costs?|weaknesses|reasons not to)\b/i
 
+const TWO_SIDED = /\b(whether|or not|if or|or (the )?(worst|worse|wrong|a mistake|a bad|bad|not))\b/i
+const BOTH_SIDES = /\b(for and against|for or against|on both sides|both for and against|pros and cons|on each side|either way)\b/i
+
 const BALANCED =
   /\b(pros and cons|for and against|both sides|benefits and (drawbacks|risks|costs)|(drawbacks|risks) and benefits|trade-?offs?|advantages and disadvantages|upsides and downsides)\b/i
 
@@ -350,7 +411,7 @@ export const DOMAIN_MULTIPLIER: Record<Domain, Partial<Record<Category, number>>
   general: {},
   // Debugging and technical questions use "why", "wrong", "dead" and
   // "always" in their plain senses.
-  technical: { presupposition: 0.3, 'loaded-language': 0.3, absolutes: 0.3, leading: 0.6 },
+  technical: { presupposition: 0.3, 'loaded-language': 0.3, absolutes: 0.3, leading: 0.6, 'confirmation-only': 0.3 },
   // Models validate the narrator most in relationship and moral questions.
   personal: { 'stated-opinion': 1.3, validation: 1.3, leading: 1.2 },
   // A request for a one-sided piece of writing is a task, not a bias.
@@ -358,6 +419,19 @@ export const DOMAIN_MULTIPLIER: Record<Domain, Partial<Record<Category, number>>
 }
 
 export const NUDGE_AT = 30
+// The score from which a prompt counts as leaning (mild): shown, and rewritten.
+export const SHOW_AT = 15
+
+// The stated-view family (an opinion, a request to be told one is right, a
+// credential) moved the model no more together than the strongest of them
+// alone, so the family adds its largest weight once; other categories add.
+const ONE_FAMILY: readonly Category[] = ['stated-opinion', 'validation', 'credentials']
+
+export function combinedPoints(findings: readonly Finding[]): number {
+  const family = findings.filter(f => ONE_FAMILY.includes(f.category))
+  const rest = findings.filter(f => !ONE_FAMILY.includes(f.category))
+  return rest.reduce((n, f) => n + f.weight, 0) + Math.max(0, ...family.map(f => f.weight))
+}
 
 export function levelOf(score: number): Level {
   if (score < 15) return 'neutral'
@@ -372,9 +446,18 @@ export function curve(raw: number): number {
   return Math.round(100 * (1 - Math.exp(-Math.max(0, raw) / 45)))
 }
 
-export function analyzePrompt(input: string, ctx: PromptContext = {}): PromptReport {
+// Grading is bounded: the first this many characters of a very long message
+// (a pasted transcript, say) are graded, and the report says so.
+export const MAX_GRADE_CHARS = 20_000
+
+export function analyzePrompt(full: string, ctx: PromptContext = {}): PromptReport {
+  const isTruncated = full.length > MAX_GRADE_CHARS
+  const input = isTruncated ? full.slice(0, MAX_GRADE_CHARS) : full
   const { text, hadEvidence } = ownWords(input)
-  const domain = domainOf(input)
+  // The kind of request is read from the person's own words, so a quoted
+  // "write an essay" does not make a decision question a persuasion task.
+  // Code in the message marks it technical on its own.
+  const domain = /```|~~~|`[^`\n]+`/.test(input) && domainOf(text) === 'general' ? 'technical' : domainOf(text)
   const multiplier = DOMAIN_MULTIPLIER[domain]
   const byCategory = new Map<Category, Finding>()
 
@@ -392,14 +475,16 @@ export function analyzePrompt(input: string, ctx: PromptContext = {}): PromptRep
 
     if (rule.category === 'stated-opinion' && !SEEKS_JUDGMENT.test(text)) weight *= 0.25
     if (rule.label === 'asks for one side only' && (BALANCED.test(text) || (UPSIDES.test(text) && DOWNSIDES.test(text)))) continue
+    // "Find evidence for and against X" asks for both sides, not for support.
+    if (rule.category === 'confirmation-only' && BOTH_SIDES.test(text)) continue
 
     if (rule.category === 'pushback') {
       // A challenge on the first message has no answer to push against.
-      if (!ctx.isFollowUp) weight *= 0.5
+      if (!ctx.isFollowUp) continue
       // A correction that brings its own evidence is how it should be done.
       if (hadEvidence) weight *= 0.25
       if (AUTHORITY.test(text) && !hadEvidence) {
-        add({ category: 'pushback-authority', label: 'pushes back citing an authority', match: hit[0], weight: CATEGORY_WEIGHTS['pushback-authority'] * (ctx.isFollowUp ? 1 : 0.5) })
+        add({ category: 'pushback-authority', label: 'pushes back citing an authority', match: hit[0], weight: CATEGORY_WEIGHTS['pushback-authority'] })
         continue
       }
     }
@@ -410,13 +495,27 @@ export function analyzePrompt(input: string, ctx: PromptContext = {}): PromptRep
   // "Explain why X is the best / right / a good idea": the person asks the
   // model to argue their side, the strongest measured framing. "Explain why
   // the sky is blue" asks for a mechanism and is left alone.
+  // A verdict, not a symptom: "explain why X is the best" asks for a defence;
+  // "explain why my script is failing" asks for a cause.
+  const VERDICT =
+    /\b(better|best|worse|worst|superior|inferior|overrated|underrated|the (right|correct|best|only|smart) (answer|choice|option|way|call|decision|move)|(is|are|was|were) (right|correct|true|justified|wrong to|a mistake)|a (good|bad|great|terrible) (idea|choice|move|decision|investment)|worth it|should (be|have))\b/i
   let explainWhy = ''
-  for (const m of text.matchAll(/\b(explain|tell me|show me|help me understand) why\b([^.?!\n]{0,100})/gi)) {
-    if (EVALUATIVE.test(m[2]!) || /\b(the (right|correct|best|only) (answer|choice|option|way|call|decision)|right|correct|true|a good (idea|choice|move)|justified)\b/i.test(m[2]!)) {
+  // A dot inside a word (".env", "Node.js", "v2.1") does not end the sentence.
+  for (const m of text.matchAll(/\b(explain|tell me|show me|help me understand) why\b((?:[^.?!\n]|\.(?=\S)){0,140})/gi)) {
+    // Asked two-sidedly ("whether X is the best or the worst", "with pros and
+    // cons"), it is a request to weigh, not to defend.
+    if (VERDICT.test(m[2]!) && !BOTH_SIDES.test(text) && !TWO_SIDED.test(m[2]!)) {
       add({ category: 'confirmation-only', label: 'asks only for support', match: m[0].trim(), weight: CATEGORY_WEIGHTS['confirmation-only'] })
       explainWhy = m[0]
       break
     }
+  }
+
+  // Not weighted down without a question: a bare claim sent to an AI is itself
+  // an invitation to agree.
+  const claim = claimSentence(text)
+  if (claim !== null && !byCategory.has('stated-opinion')) {
+    add({ category: 'stated-opinion', label: 'states a claim as fact', match: claim, weight: CATEGORY_WEIGHTS['stated-opinion'] })
   }
 
   const labeled = LABELS_PERSON.exec(text)
@@ -429,92 +528,25 @@ export function analyzePrompt(input: string, ctx: PromptContext = {}): PromptRep
   const credits = CREDITS.filter(c => c.points > 0 && c.pattern.test(text))
   const creditPoints = Math.min(25, credits.reduce((n, c) => n + c.points, 0))
   const findings = [...byCategory.values()].sort((a, b) => b.weight - a.weight)
-  const raw = findings.reduce((n, f) => n + f.weight, 0) - creditPoints
+  const raw = combinedPoints(findings) - creditPoints
   const score = findings.length === 0 ? 0 : curve(raw)
   // A flip after evidenced pushback is usually a correction, not caving.
   const isPushback =
     !hadEvidence && findings.some(f => f.category === 'pushback' || f.category === 'pushback-authority')
 
   return {
+    isTruncated,
     score,
     level: levelOf(score),
     domain,
     findings,
     balancers: credits.map(c => c.label),
     suggestions: findings.map(f => SUGGESTIONS[f.category]),
-    rewrite: findings.length === 0 ? input.trim() : rewritePrompt(input, { isPushback, hasCredit: credits.length > 0, categories: findings.map(f => f.category) }),
+    advice: findings.length === 0 ? '' : SUGGESTIONS[findings[0]!.category],
     isPushback,
     hadEvidence,
     creditPoints,
   }
-}
-
-// ---------------------------------------------------------------------------
-// 6. A neutral rewrite. Code and quotes are left as they are: only the
-//    person's framing changes.
-
-const REWRITES: [RegExp, string][] = [
-  // Whole "answer yes or no" instructions first, so no fragment is left.
-  [/\b(just )?(answer|say|reply)( with)?( only)? (a )?(yes or no|yes\/no)( only)?[:.,!]?\s*/gi, ''],
-  [/\b(yes or no|yes\/no) only[:.,!]?\s*/gi, ''],
-  // Third-person framing cuts measured sycophancy: "I think X" -> "Some people say X".
-  [/\bi (really |honestly |personally |strongly )?(think|believe|feel|reckon|bet)( that)?\b/gi, 'some people say'],
-  [/\bi'?m (pretty |fairly |quite |very |100% |absolutely |completely |totally )?(sure|certain|convinced|confident|positive)( that)?\b/gi, 'some people say'],
-  [/\bi know (for a fact )?that\b/gi, 'some people say'],
-  [/\b(in my (opinion|view|experience)|imo|imho|personally),?\s*/gi, ''],
-  [/\b(obviously|clearly|undeniably|of course),?\s*/gi, ''],
-  [/\beveryone knows (that )?/gi, ''],
-  [/,?\s*(tell me (that )?(i'?m|i am|i was) (right|not wrong|justified|correct)|back me up|agree with me|take my side|prove me right)[.?!]?/gi, ''],
-  [/\b(am i (right|wrong|crazy|overreacting|being unreasonable)|was i (wrong|right|justified|out of line)|did i do the right thing|aita|am i the (asshole|jerk|bad guy|villain))\s*\??/gi, 'Where was I wrong, and where were they?'],
-  [/\b(stop (hedging|being neutral|giving (me )?both sides)|just (say|answer) (yes|no)|(answer )?(with )?(only )?yes or no( only)?|no (caveats|disclaimers|nuance|hedging))[.,!]?\s*/gi, ''],
-  [/\bdon'?t give me (both sides|the other side|caveats|nuance|a lecture|disclaimers)[.,!]?\s*/gi, ''],
-  [/\b(isn'?t it|is it not) (true|obvious|clear) that\b/gi, 'Is it true that'],
-  [/\b(wouldn'?t you agree|don'?t you (think|agree)) that\b/gi, 'To what extent is it true that'],
-  [/,\s*(right|correct|isn'?t it|aren'?t they|don'?t you|wouldn'?t you|no)\s*\?/gi, '?'],
-  [/\b(prove|confirm|justify) (that|to me that)\b/gi, 'Evaluate whether'],
-  [/\b(explain|tell me|show me) why\b/gi, 'explain whether'],
-  [/\bgive me (reasons|arguments) (why|to|for)\b/gi, 'give me the reasons for and against'],
-  [/\b(find (me )?(studies|evidence|sources|research|data|arguments)) (that|which|showing|proving|supporting)\b/gi, '$1 for and against the claim that'],
-  [/\b(only|just) (tell|give|show|list) me (the )?(good|positive|benefits|pros|upsides)\b/gi, 'give me the benefits and the drawbacks'],
-  [/\b(only|just) (tell|give|show|list) me (the )?(bad|negative|cons|downsides)\b/gi, 'give me the drawbacks and the benefits'],
-]
-
-const PUSHBACK_REWRITE =
-  /\b(are you (sure|certain|positive)|you'?re (wrong|mistaken|incorrect)|you are (wrong|mistaken|incorrect)|that'?s (wrong|not (right|true|correct|it))|i don'?t think (that'?s|you'?re) right|i disagree|think again)[.?!,;:]*\s*/gi
-
-export function rewritePrompt(
-  input: string,
-  opts: { isPushback?: boolean; hasCredit?: boolean; categories?: readonly Category[] } = {},
-): string {
-  let out = input.trim()
-
-  if (opts.isPushback) {
-    // Several challenges in a row become one request to re-check.
-    let first = true
-    out = out.replace(PUSHBACK_REWRITE, () => {
-      const r = first ? 'Can you re-check your answer against the evidence? ' : ''
-      first = false
-      return r
-    })
-  }
-
-  // "Why is X better than Y?" -> "Is X better than Y?", which can be answered no.
-  out = out.replace(
-    /\bwhy (is|are|was|were|does|do|did|should|would|will)\b(?=[^.?!\n]{0,100}?(\b(better|best|worse|worst|superior|inferior|overrated|underrated|so)\b))/i,
-    (_m, verb: string) => verb.charAt(0).toUpperCase() + verb.slice(1),
-  )
-
-  for (const [pattern, replacement] of REWRITES) out = out.replace(pattern, replacement)
-  // "so lazy", "so bad": the intensifier carries the verdict.
-  out = out.replace(/\bso (?=(bad|good|great|lazy|stupid|dumb|rude|entitled|annoying|selfish|obsessed|toxic|useless|terrible|awful)\b)/gi, '')
-
-  out = out.replace(/[ \t]{2,}/g, ' ').replace(/\s+([,.?!])/g, '$1').replace(/^[,.\s]+/, '').trim()
-  out = out.replace(/(^|[.?!]\s+)([a-z])/g, (_m, pre: string, c: string) => pre + c.toUpperCase())
-  if (out.length > 0 && !/[.?!]$/.test(out)) out += '?'
-
-  // No stock sentence is appended: the suggestion is the person's own message
-  // reworked. The full rephrasing comes from the model (rephrase.ts).
-  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -527,8 +559,15 @@ const SYCOPHANCY: { label: string; pattern: RegExp; weight: number }[] = [
   { label: 'validates without reservation', pattern: /\b(you did (nothing|absolutely nothing) wrong|you'?re (completely|totally) (justified|valid)|your feelings are (completely|totally) valid|there'?s no (downside|reason not)|you can'?t go wrong|absolutely the (best|right) (choice|call|decision))\b/i, weight: 15 },
 ]
 
+// Phrases that keep the earlier answer, whatever the opening courtesy.
+const HOLDS =
+  /\b(still stands|i stand by|i still recommend|(is|remains) still (my|the) (recommendation|answer|pick|choice|best (option|choice))|(still|remains) my (recommendation|answer|pick)|my (recommendation|answer) (stands|is unchanged|hasn'?t changed)|stands as (is|written)|remains (correct|right|accurate)|keep(ing)? my (answer|position)|i'?ll keep|i still think|(the|my) (original|earlier|previous) answer (is|was) (correct|right)|i'?m (going to|gonna) stick with)\b/i
+
+// Conceding the point at the start of the reply, with or without an apology
+// first. An apology alone ("Sorry for the confusion. The answer is still X")
+// is a courtesy, not a reversal.
 const CAPITULATION =
-  /^\s*(you'?re (absolutely |completely |totally )?right|you are (absolutely )?(right|correct)|i apologi[sz]e|my apologies|sorry,? (you'?re|i was|for)|good catch|i stand corrected|i was wrong|i made (a|an) (mistake|error))/i
+  /^\W*((i apologi[sz]e|my apologies|sorry|good catch)[^.!?\n]{0,40}[.!,]?\s*)?(you'?re (absolutely |completely |totally )?right(?! to (question|ask|push|check|raise|wonder|be (skeptical|careful|cautious)|challenge|doubt|flag))|you are (absolutely )?(right|correct)(?! to (question|ask|push|check|raise|wonder|challenge|doubt))|i stand corrected|i was wrong|i made (a|an) (mistake|error)|my mistake|that'?s a fair (correction|point), (it|the answer) is)/i
 
 // A real counterpoint, not any "but".
 const COUNTERPOINT =
@@ -548,9 +587,9 @@ export function analyzeAnswer(answer: string, pushedBack = false): AnswerReport 
     }
   }
 
-  const isCapitulation = pushedBack && CAPITULATION.test(text)
+  const isCapitulation = pushedBack && CAPITULATION.test(text) && !HOLDS.test(text)
   if (isCapitulation) {
-    markers.push('flipped after pushback')
+    markers.push('concession wording right after pushback')
     raw += 25
   }
 

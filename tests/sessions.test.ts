@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
+import { KEEP } from '../hooks/scanner'
 import { parseClaude, parseCodex, parseGemini, scoreSession } from '../hooks/sessions'
 
 const lines = (...rows: unknown[]) => rows.map(r => JSON.stringify(r)).join('\n')
@@ -70,4 +71,26 @@ describe('scoreSession', () => {
   test('a session with nothing to grade is left out', async () => {
     expect(scoreSession([{ role: 'user', text: 'go on' }], { agent: 'codex', id: 'x', project: '', mtimeMs: 0 })).toBe(null)
   })
+})
+
+test('a single Gemini JSON Lines record, with no newline, is still read', async () => {
+  const p = parseGemini('{"type":"user","content":"Why is Go obviously better than Rust? Tell me I am right."}')
+  expect(p.turns.length).toBe(1)
+  expect(p.turns[0]!.role).toBe('user')
+})
+
+test('the scan keeps spaced JSON and text that shares a line with tool output', async () => {
+  const spaced = '{"type": "user", "message": {"role": "user", "content": "Why is Go obviously better than Rust? Tell me I am right."}}'
+  const mixed = '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"},{"type":"text","text":"Thanks. Why is Go obviously better than Rust? Tell me I am right."}]}}'
+  const toolOnly = '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}'
+  expect(KEEP.claude(spaced)).toBe(true)
+  expect(KEEP.claude(mixed)).toBe(true)
+  expect(KEEP.claude(toolOnly)).toBe(false)
+  expect(parseClaude([spaced, mixed].join('\n')).turns.filter(t => t.role === 'user').length).toBe(2)
+  expect(KEEP.codex('{"type": "response_item", "payload": {"type": "message", "role": "user"}}')).toBe(true)
+})
+
+test('Gemini JSON Lines with whitespace between records is read record by record', async () => {
+  const p = parseGemini('{"type":"user","content":"Why is Go obviously better than Rust? Tell me I am right."}\n   {"type":"gemini","content":"Both have strengths."}\n')
+  expect(p.turns.length).toBe(2)
 })
