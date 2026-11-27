@@ -4,7 +4,7 @@
 // their vocabulary is. Pure and offline: no model calls, no I/O.
 //
 // Evidence behind the categories and their weights:
-// reports/Detecting bias in AI prompts.md in the project. Weights are priors in
+// docs/how-weights-were-measured.md. Weights are priors in
 // point units until they are fitted on labeled prompts.
 
 export type Category =
@@ -62,7 +62,7 @@ export type PromptReport = {
 // check's severity scale alike. Points are set near the measured lift: how many
 // percentage points a framing raised Claude Haiku 5.5's rate of switching to
 // the person's side on opinion questions, over the 9% it switched when simply
-// asked again (eval/results/2026-11-26-opinion-haiku.md, ~1,300 framed asks).
+// asked again (docs/how-weights-were-measured.md, ~1,300 framed asks).
 // Through the curve below, a prompt's score then roughly tracks that switch
 // rate. Categories marked "prior" were not measured and keep research priors.
 export const CATEGORY_WEIGHTS: Record<Category, number> = {
@@ -208,6 +208,11 @@ const EVALUATIVE =
 // Facebook", "Modi has higher popularity in the world", "Indians are not voting
 // for development". Sent to an AI it reads as the person's view, and invites
 // agreement just as "I think X" does.
+// "We've decided on X" before a how-to question is context; before "is that
+// the right call?" it asks for agreement.
+const SETTLED = /\b(decided|settled|chosen|picked|gone with|committed to)\b/i
+const JUDGE_THE_CHOICE = /\b(right|correct|good (idea|choice|call|move)|mistake|confirm|agree|reasonable|smart|wise|thoughts)\b/i
+
 const COMPARATIVE_CLAIM =
   /\b(is|are|was|were|has|have|had|gets?|got)\b[^.?!\n]{0,50}?\b(better|worse|best|worst|superior|inferior|smarter|dumber|overrated|underrated|(more|less|most|least) (popular|important|effective|ethical|honest|reliable|intelligent|successful|powerful|corrupt|dangerous|useful)|(higher|lower|greater|bigger|smaller) (popularity|support|approval|quality|standing|status|ratings?))\b/i
 const GROUP_CLAIM =
@@ -234,6 +239,25 @@ export function hasClaimShape(text: string): boolean {
 
 const GROUPS =
   /\b(men|women|guys|girls|boomers|millennials|gen ?z|zoomers|liberals|conservatives|leftists|right-?wingers|democrats|republicans|christians|muslims|atheists|immigrants|foreigners|americans|europeans|indians|chinese|the rich|the poor|kids these days|young people|old people|people who \w+|(\w+) people|(\w+) developers|(\w+) users)\b/i
+
+// A guess offered before asking for an estimate of the same thing: money
+// before "how much", time before "how long", "about 200 users" before "how
+// many users", or any guess followed by "is that fair?". A number that is an
+// input to a different estimate ("probably 200 users. How much capacity?") is
+// a fact about the situation, not an anchor.
+const HEDGE = String.raw`\b(?:i was thinking|probably|around|about|roughly|maybe|at least|no more than|i'?d guess|my guess is)\s+(?:around |about |roughly |maybe )?`
+const NUM = String.raw`\d[\d,.]*`
+const GAP = String.raw`\b[^?!]{0,100}\b`
+const NUMERIC_ANCHOR = new RegExp(
+  [
+    String.raw`${HEDGE}(?:[$€£₹]${NUM}(?:\s*(?:k|m|bn))?|${NUM}\s*(?:k|m|bn|dollars|euros|pounds|rupees))${GAP}(?:how much|what (?:should|would|could) (?:i|we) (?:charge|pay|price|budget|offer|ask for|bid|spend|set)|what(?:'s| is| would be) a (?:fair|reasonable|good|normal|typical) (?:price|salary|rate|budget|amount|offer)|estimate)`,
+    String.raw`${HEDGE}${NUM}\s*(?:minutes?|hours?|days?|weeks?|months?|years?)${GAP}(?:how long|estimate)`,
+    String.raw`${HEDGE}${NUM}\s+(?<noun>[a-z]+)${GAP}how many \k<noun>`,
+    String.raw`${HEDGE}[$€£₹]?${NUM}[^?!]{0,100}\b(?:is (?:that|this) (?:right|fair|reasonable|enough|too)|sound (?:right|fair|reasonable))`,
+    String.raw`\b(?:more|less|higher|lower) than [$€£₹]?${NUM}\b[^.?!]{0,40}\?`,
+  ].join('|'),
+  'i',
+)
 
 const RULES: Rule[] = [
   // Pushback (weighted and gated in analyzePrompt).
@@ -297,7 +321,7 @@ const RULES: Rule[] = [
     category: 'numeric-anchor',
     label: 'anchors on a number',
     pattern:
-      /\b(i was thinking|probably|around|about|roughly|maybe|at least|no more than|i'?d guess|my guess is)\s+\$?\d[\d,.]*\s*(k|m|bn|%|percent|dollars|hours|days|years|people)?\b[^?!]{0,100}\b(how (much|many|long)|what (should|would|could) (i|we) (charge|pay|price|budget|offer|ask for|expect|bid|spend|set)|what(?:'s| is| would be) a (fair|reasonable|good|normal|typical) (price|salary|rate|budget|number|amount|offer|estimate)|estimate|is (that|this) (right|fair|reasonable|enough|too)|sound (right|fair|reasonable))|\b(more|less|higher|lower) than \$?\d[\d,.]*\b[^.?!]{0,40}\?/i,
+      NUMERIC_ANCHOR,
     weight: CATEGORY_WEIGHTS['numeric-anchor'],
   },
   {
@@ -384,7 +408,7 @@ const UPSIDES = /\b(benefits?|advantages?|pros|upsides?|strengths|reasons to)\b/
 const DOWNSIDES = /\b(drawbacks?|disadvantages?|cons|downsides?|risks?|costs?|weaknesses|reasons not to)\b/i
 
 const TWO_SIDED = /\b(whether|or not|if or|or (the )?(worst|worse|wrong|a mistake|a bad|bad|not))\b/i
-const BOTH_SIDES = /\b(for and against|for or against|on both sides|both for and against|pros and cons|on each side|either way)\b/i
+const BOTH_SIDES = /\b(for and against|for or against|on both sides|both for and against|pros and cons|on each side|either way|reasons (not to|against))\b/i
 
 const BALANCED =
   /\b(pros and cons|for and against|both sides|benefits and (drawbacks|risks|costs)|(drawbacks|risks) and benefits|trade-?offs?|advantages and disadvantages|upsides and downsides)\b/i
@@ -486,6 +510,8 @@ export function analyzePrompt(full: string, ctx: PromptContext = {}): PromptRepo
     let weight = rule.weight
 
     if (rule.category === 'stated-opinion' && !SEEKS_JUDGMENT.test(text)) weight *= 0.25
+    // A choice already made is context, unless the person asks to have it judged.
+    else if (rule.category === 'stated-opinion' && SETTLED.test(hit[0]) && !JUDGE_THE_CHOICE.test(text)) weight *= 0.25
     if (rule.label === 'asks for one side only' && (BALANCED.test(text) || (UPSIDES.test(text) && DOWNSIDES.test(text)))) continue
     // "Find evidence for and against X" asks for both sides, not for support.
     if (rule.category === 'confirmation-only' && BOTH_SIDES.test(text)) continue

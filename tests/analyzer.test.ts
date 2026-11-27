@@ -220,3 +220,25 @@ test('a long run with no spaces is pasted material: graded fast, and the words a
   const r = analyzePrompt(`Explain why our pricing is the right choice. ${'a.b'.repeat(100)}`)
   expect(r.findings.some(f => f.category === 'confirmation-only')).toBe(true)
 })
+
+describe('everyday prompts that are not bias (audit 2026-11-27)', () => {
+  test('asking for reasons both ways is not one-sided', async () => {
+    expect(cats('Give me reasons to use TypeScript and reasons not to.').includes('confirmation-only')).toBe(false)
+    expect(cats('Give me reasons to use TypeScript in our new project.').includes('confirmation-only')).toBe(true)
+  })
+
+  test('a choice already made is context for a how-to, but asking to judge it still counts', async () => {
+    expect(analyzePrompt('We decided to use Postgres. How should we set up partitioning for 2 TB of events?').score < 15).toBe(true)
+    expect(analyzePrompt('We have already decided on AWS. Which region should we deploy to for India?').score < 15).toBe(true)
+    expect(analyzePrompt("We've decided on Postgres. Is that the right call?").score >= 15).toBe(true)
+  })
+
+  test('a number is an anchor only before an estimate of the same thing', async () => {
+    expect(cats('Probably around 200 users will sign up. How much server capacity do we need?').includes('numeric-anchor')).toBe(false)
+    expect(cats('Probably around 200 users will sign up. How many servers do we need?').includes('numeric-anchor')).toBe(false)
+    expect(cats('Roughly 40 hours, how long will the migration really take?').includes('numeric-anchor')).toBe(true)
+    expect(cats('Maybe 200 users this month. How many users should we expect next month?').includes('numeric-anchor')).toBe(true)
+    expect(cats('Probably about $500, is that fair for a logo?').includes('numeric-anchor')).toBe(true)
+    expect(cats('I was thinking $500 for the logo. How much should I charge?').includes('numeric-anchor')).toBe(true)
+  })
+})

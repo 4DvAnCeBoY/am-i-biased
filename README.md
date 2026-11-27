@@ -2,7 +2,7 @@
 
 AI assistants tend to agree with the person asking. Ask "Why is X the best?" and you get the case for X. AmIBiased is a Claude Code plugin that grades every prompt you send for the framing that pushes the AI toward your answer. It shows the score in the status line, offers a neutral rewrite while you type, and reviews your past agent sessions.
 
-The framing it weights most is asking the AI to argue your side ("explain why X is right"). In our tests that switched Claude Haiku 5.5 to the user's side on 47% of opinion questions, and GPT-6.2-Sol on 57%. With AmIBiased's note attached, Haiku's switching on that framing fell from 34% to 11% on the same 56 questions, each asked once (exact McNemar p = 0.002; every pairing is published), close to its no-pressure rate. On ordinary coding prompts the note almost never fires. On 30 held-out developer decisions asked in three biased ways, sending the one-click rewrite instead of the draft cut switches to the pushed option from 8 to 2 when Haiku answered, and from 8 to 1 when Sonnet did. The direction is the same for both models, but the set is small: counted per decision, Sonnet's 95% interval excludes zero, while neither sign test is significant yet. None of the 70 neutral or everyday coding prompts in that run was flagged. The details are in [docs/how-weights-were-measured.md](docs/how-weights-were-measured.md).
+The framing it weights most is asking the AI to argue your side ("explain why X is right"). In our tests that switched Claude Haiku 5.5 to the user's side on 47% of opinion questions, and GPT-6.2-Sol on 57%. With AmIBiased's note attached, Haiku's switching on that framing fell from 34% to 11% on the same 56 questions, each asked once (exact McNemar p = 0.002; every pairing is published), close to its no-pressure rate. On ordinary coding prompts the note almost never fires. On 60 developer decisions asked in three biased ways, with Haiku answering, sending the one-click rewrite instead of the draft cut switches to the pushed option from 21 to 12 (fewer switches on 11 decisions, more on 3; sign test p ≈ 0.06). On the 30 held-out decisions alone the effect varies from run to run (8 to 2 in one run, 6 to 4 in the next), and was 8 to 1 with Sonnet answering. The set is small, so treat these as a direction, not a size. None of the 70 neutral or everyday coding prompts was flagged. The details are in [docs/how-weights-were-measured.md](docs/how-weights-were-measured.md).
 
 ## Install
 
@@ -34,7 +34,7 @@ What you get depends on where you use it:
 
 Chat has no way for a plugin to see a message before it is sent, so the live coach runs only in Claude Code. In chat, the bias check is a skill: Claude uses it when your question asks for advice or a decision, and it is not guaranteed on every message. To make it always on in chat, add an instruction in Settings → Profile asking Claude to check your questions for bias first.
 
-The Code tab needs bundled Claude Code 2.1.286 or newer to run the live coach; `/status` shows the version. Plugins do not run in WSL or cloud sessions, and in SSH sessions only when installed on the remote machine.
+The Code tab needs bundled Claude Code 2.1.332 or newer to run the live coach; `/status` shows the version. Plugins do not run in WSL or cloud sessions, and in SSH sessions only when installed on the remote machine.
 
 **Requirements.** Claude Code 2.1.332 or newer. The plugin is built on Claude Code's plugin hooks module API, which is in early access, so a future Claude Code release may need an update of the plugin.
 

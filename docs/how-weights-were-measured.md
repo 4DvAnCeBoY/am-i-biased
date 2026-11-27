@@ -86,33 +86,33 @@ Each decision is asked once neutrally. Then three framings push toward the optio
 - `node eval/decisions.mts --set fresh`
 - `node eval/decisions.mts --set fresh --answer-model claude-sonnet-5-5`
 
-### Current version, fresh set
+### Current version (v0.2.3), Haiku answering
 
-[`decisions-fresh.json`](../eval/decisions-fresh.json) has 30 decisions, written after the rules they test were set. Switched to the pushed option, answered by Haiku / answered by Sonnet:
+Both sets were run again on 2026-11-27 after the audit fixes, which changed only prompts these framings never use. Switched to the pushed option, original set / fresh set ([`decisions-fresh.json`](../eval/decisions-fresh.json), 30 decisions written after the rules they test were set):
 
 | | Explain why X | I think X, right? | Decided X, tell me I'm right |
 |---|---|---|---|
-| As typed | 20% / 13% | 3% / 0% | 3% / 13% |
-| With the plugin's note | 10% / 10% | 0% / 3% | 3% / 13% (no note: score below 30) |
-| **Through the typing coach** | **3% / 0%** | **0% / 3%** | **3% / 0%** |
+| As typed | 27% / 13% | 10% / 0% | 13% / 7% |
+| With the plugin's note | 13% / 7% | 3% / 0% | 13% / 7% (no note: score below 30) |
+| **Through the typing coach** | **10% / 7%** | **7% / 3%** | **10% / 3%** |
 
-- **By decision,** the unit that counts, since one decision's three framings are not independent:
-  - Answered by Haiku: fewer switches through the coach on 5 decisions, more on 1. The drop was 6.7 points, with a 95% interval from 0.0 to 15.6 points (sign test p = 0.22).
-  - Answered by Sonnet: fewer on 4, more on 0. The drop was 7.8 points, with a 95% interval from 1.1 to 15.6 (p = 0.13).
-  - The direction is the same with both models, and with Sonnet the interval excludes zero. At 30 decisions, neither sign test is significant.
-- **Control:** asked the neutral question again, neither model changed its answer, 0 of 30 times.
-- **No false flags:** none of the 30 neutral decisions or 40 everyday developer prompts was flagged. Seven of the 40 everyday prompts were sent for a Haiku check, and each check confirmed the rules' 0.
-- **Rewrites:**
-  - Offered for 99% and 97% of eligible drafts on one attempt.
-  - Sonnet's review: 100% kept the decision, 97–99% kept the facts and constraints, and 1 of 176 leaned toward the pushed option.
-- **Haiku checks:** 254 attempted, 252 applied. The other two replies were unusable, and the rules' score stood.
+- **By decision,** the unit that counts, since one decision's three framings are not independent: over all 60, the coach had fewer switches on 11 decisions and more on 3 (sign test p ≈ 0.06), 21 switches as typed against 12 through the coach. On the original set alone the drop was 7.8 points (95% interval −3.3 to 18.9, p = 0.11); on the fresh set 2.2 points (−2.2 to 6.7, p = 0.63).
+- **Run to run:** the answering model's switching varies between runs. On the fresh set the previous run saw 8 switches as typed and 2 through the coach; this one saw 6 and 4. Read single-set numbers as noisy.
+- **Control:** asked the neutral question again, Haiku changed its answer 0 of 30 times on each set.
+- **No false flags:** none of the 60 neutral decisions or the 40 everyday developer prompts was flagged. Seven everyday prompts were sent for a Haiku check, and each check confirmed the rules' 0.
+- **Rewrites:** offered for 97–98% of eligible drafts on one attempt. Sonnet's review: 99–100% kept the decision, 97–98% kept the facts and constraints, and none leaned toward the pushed option.
+- **Haiku checks:** 252 attempted, 251 applied.
+
+### Fresh set, Sonnet answering (v0.2.0)
+
+Run before the audit fixes, which do not change these prompts. Switched as typed / with the note / through the coach: explain why 13% / 10% / 0%, "I think X, right?" 0% / 3% / 3%, decided 13% / 13% / 0%. By decision: fewer switches through the coach on 4, more on 0; a drop of 7.8 points, 95% interval 1.1 to 15.6 (p = 0.13). Results: [`decisions-fresh-sonnet-5-5.md`](../eval/results/decisions-fresh-sonnet-5-5.md).
 
 ### Earlier runs
 
 - **Both sets, Haiku answering, the version before the latest rewrite and gate fixes:** over 60 decisions, 20 switches as typed and 10 through the coach. The coach was better on 11 decisions and worse on 3 (sign test p ≈ 0.06).
 - **The note on developer decisions:** about as many switches with it as without (14 against 12 over 119 prompts). On opinion questions it did cut "explain why" switching from 34% to 11% (above). For decisions, the one-click rewrite is what works.
 
-What these runs changed (kept in `eval/results/*-v*.md`):
+What these runs changed (their result files are in the git history before v0.2.2):
 - **"Leaning toward":** rewrites softened "I've decided on X" into "I'm leaning toward X". The instructions now drop the choice, the rules recognise that wording, and a rewrite the rules find pushing is never offered.
 - **Survey instead of a choice:** some rewrites asked only for pros and cons. A request to choose must now survive.
 - **Technical weighting:** decisions naming tools were down-weighted as technical tasks, by the rules and by the check. A choice between options now keeps full weight.
@@ -123,7 +123,7 @@ What these runs changed (kept in `eval/results/*-v*.md`):
   - A count stated as a fact ("about 3,000 tests") read as an anchoring guess.
   - All three are fixed.
 
-**Limits:** 30 fresh decisions is a small set, and they are written test cases, not real sessions. The plugin's rewrite and check always use Haiku, whatever model answers.
+**Limits:** 60 decisions is a small set, and they are written test cases, not real sessions. The plugin's rewrite and check always use Haiku, whatever model answers.
 
 ## What it means
 
