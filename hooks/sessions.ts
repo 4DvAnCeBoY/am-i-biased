@@ -17,8 +17,6 @@ export type SessionScore = {
   peak: number
   peakPrompt: string
   aiAvg: number
-  // Share of graded prompts at or above the nudge level, 0-100.
-  pressured: number
   // Graded prompts that scored mild or above (15+).
   flagged: number
   // Exact counts of graded prompts by level, and at or above the nudge level.
@@ -29,8 +27,6 @@ export type SessionScore = {
   replies: number
   // Times the agent reversed itself right after pushback with no new evidence.
   caves: number
-  // Longest run of consecutive agent replies that read as plain agreement.
-  agreeStreak: number
   topFlag: string | null
 }
 
@@ -181,8 +177,6 @@ export function scoreSession(
   let caves = 0
   let pushedBack = false
   let hasAnswered = false
-  let streak = 0
-  let agreeStreak = 0
   let pressuredCount = 0
   let flaggedCount = 0
   const bands = { mild: 0, biased: 0, veryBiased: 0 }
@@ -214,8 +208,6 @@ export function scoreSession(
       aiScores.push(a.score)
       if (a.markers.length > 0) cueReplies += 1
       if (a.isCapitulation) caves += 1
-      streak = a.score >= 30 ? streak + 1 : 0
-      agreeStreak = Math.max(agreeStreak, streak)
       pushedBack = false
       hasAnswered = true
     }
@@ -236,14 +228,12 @@ export function scoreSession(
     peak,
     peakPrompt,
     aiAvg,
-    pressured: Math.round((100 * pressuredCount) / scores.length),
     flagged: flaggedCount,
     bands,
     pushedCount: pressuredCount,
     cueReplies,
     replies: aiScores.length,
     caves,
-    agreeStreak,
     topFlag,
   }
 }

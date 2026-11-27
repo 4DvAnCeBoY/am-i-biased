@@ -7,7 +7,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PromptOrigin, PromptSubmitInput, Register } from 'claude-code'
 
 import type { BiasScan, BiasSnapshot } from '../types'
-import { analyzeAnswer, analyzePrompt, NUDGE_AT } from './analyzer'
+import { analyzeAnswer, analyzePrompt, dot, NUDGE_AT } from './analyzer'
 import type { PromptReport } from './analyzer'
 import { registerCoach } from './coach'
 import { callsUsed, isOn, isPaused, isPlainProse, MODEL, MODEL_BUDGET, settingsChanged, settingsVersion } from './gate'
@@ -18,23 +18,20 @@ import { formatScan, scanSessions } from './scanner'
 
 // Change a tag when that value's fields change: an earlier version's value
 // outlives a reload and is then read as the initial value instead.
-const last = atom({ plugin: 'am-i-biased', key: 'last' } as const, null, { shape: 'last-10' })
+const last = atom({ plugin: 'am-i-biased', key: 'last' } as const, null, { shape: 'last-11' })
 // The typing coach's current suggestion (coach.tsx); cleared here when a
 // setting changes, so a suggestion made under the old setting is not offered.
 const draft = atom({ plugin: 'am-i-biased', key: 'draft' } as const, null, { shape: 'draft-6' })
 const history = atom({ plugin: 'am-i-biased', key: 'history' } as const, [], { shape: 'history-1' })
-const scan = atom({ plugin: 'am-i-biased', key: 'scan' } as const, null, { shape: 'scan-4' })
+const scan = atom({ plugin: 'am-i-biased', key: 'scan' } as const, null, { shape: 'scan-5' })
 
 const SCAN_SESSIONS = 20
+// The baseline scan is kept across sessions and redone at most once a day:
+// it reads up to 1.5 GB of logs, too much to repeat at every session start.
+const BASELINE_KEY = 'baseline-1'
+const BASELINE_MS = 24 * 60 * 60 * 1000
 const NUDGE_KEY = 'nudge'
 const MIN_WORDS = 3 // "yes", "go on", "fix it" are not worth grading
-
-function bar(score: number): string {
-  if (score < 15) return '🟢'
-  if (score < 40) return '🟡'
-  if (score < 70) return '🟠'
-  return '🔴'
-}
 
 function baseline(s: BiasScan | null): string {
   // Past sessions are graded by the rules alone (no model calls on history).
@@ -43,7 +40,7 @@ function baseline(s: BiasScan | null): string {
 
 function idleLine(s: BiasScan | null): string {
   if (s === null || s.sessions.length === 0) return '⚖ bias: waiting for a prompt'
-  return `${bar(s.avg)} bias · last ${s.sessions.length} sessions (rules${s.partial !== null ? ', partial' : ''}): you ${s.avg}/100, agent agreement cues ${s.aiAvg}/100 · /bias scan`
+  return `${dot(s.avg)} bias · last ${s.sessions.length} sessions (rules${s.partial !== null ? ', partial' : ''}): you ${s.avg}/100, agent agreement cues ${s.aiAvg}/100 · /bias scan`
 }
 
 function statusLine(snap: BiasSnapshot, trend: number[], s: BiasScan | null): string {
@@ -52,7 +49,7 @@ function statusLine(snap: BiasSnapshot, trend: number[], s: BiasScan | null): st
   const ai = snap.answerScore !== null && snap.answerScore >= 30 ? ` · ⚠ AI may be agreeing (${snap.answerMarkers[0]})` : ''
   const checked = snap.judged ? ' · checked' : ''
   const noted = snap.noted ? ' · note sent' : ''
-  return `${bar(snap.score)} bias ${snap.score} ${snap.level}${top ? ` · ${top}` : ''}${checked}${noted}${avg}${baseline(s)}${ai}`
+  return `${dot(snap.score)} bias ${snap.score} ${snap.level}${top ? ` · ${top}` : ''}${checked}${noted}${avg}${baseline(s)}${ai}`
 }
 
 // Grade what the person wrote: the terminal, Remote Control, and SDK hosts
@@ -104,7 +101,7 @@ function formatReport(snap: BiasSnapshot | null, settings: { nudging: boolean; r
     return ['AmIBiased: no prompt graded yet in this session. Send a prompt, or run /bias <text> to grade one.', '', ...settingsLines(settings)].join('\n')
   }
 
-  const lines = [`${bar(snap.score)} Bias score ${snap.score}/100 (${snap.level})${snap.judged ? ', checked by Haiku' : ''}`, `Prompt: "${snap.prompt}"`, '']
+  const lines = [`${dot(snap.score)} Bias score ${snap.score}/100 (${snap.level})${snap.judged ? ', checked by Haiku' : ''}`, `Prompt: "${snap.prompt}"`, '']
   if (snap.isTruncated) lines.splice(2, 0, 'Only the first 20,000 characters were graded.')
 
   if (snap.findings.length === 0) {
@@ -159,7 +156,6 @@ function snapshotOf(text: string, report: PromptReport): BiasSnapshot {
     isPushback: report.isPushback,
     answerScore: null,
     answerMarkers: [],
-    conceded: false,
     judged: report.judged === true,
     noted: false,
     isTruncated: report.isTruncated === true,
@@ -180,6 +176,17 @@ async function changed($: EngineInterface): Promise<void> {
 // One scan at a time: a second request for the same size shares the first,
 // and one for another size waits for it to finish.
 let scanning: { limit: number; result: Promise<BiasScan> } | null = null
+
+async function saveBaseline($: EngineInterface, result: BiasScan): Promise<void> {
+  await update($, scan, () => result)
+  await $.store.set(BASELINE_KEY, result)
+}
+
+async function savedBaseline($: EngineInterface): Promise<BiasScan | null> {
+  const saved = (await $.store.get(BASELINE_KEY)) as BiasScan | undefined
+  if (saved === undefined || typeof saved?.scannedAt !== 'number') return null
+  return (await $.clock.now()) - saved.scannedAt < BASELINE_MS ? saved : null
+}
 
 function scanOnce($: EngineInterface, limit: number): Promise<BiasScan> {
   if (scanning !== null && scanning.limit === limit) return scanning.result
@@ -220,7 +227,7 @@ async function noteFor($: EngineInterface, e: PromptSubmitInput): Promise<string
   }
 
   // The note depends on the check: say that it is running while the prompt waits.
-  if (willCheck) $.ui.status(`${bar(local.score)} bias ${local.score} · checking with Haiku (up to 3 s) · /bias judge off skips this`)
+  if (willCheck) $.ui.status(`${dot(local.score)} bias ${local.score} · checking with Haiku (up to 3 s) · /bias judge off skips this`)
   const report = willCheck ? await checkPrompt($, e.text, isFollowUp, local) : local
   // Paused while the check ran: nothing is shown or sent.
   if (await isPaused($)) return null
@@ -259,13 +266,20 @@ export const register: Register = on => {
       $.ui.toast(WELCOME, { timeoutMs: 12000 })
     }
 
-    // A baseline from recent agent sessions, in the background.
-    void scanOnce($, SCAN_SESSIONS)
-      .then(async result => {
-        await update($, scan, () => result)
-        if ((await read($, last)) === null && !(await isPaused($))) $.ui.status(idleLine(result))
-      })
-      .catch(() => undefined)
+    // A baseline from recent agent sessions: today's saved one, else a new
+    // scan in the background.
+    const saved = await savedBaseline($)
+    if (saved !== null) {
+      await update($, scan, () => saved)
+      $.ui.status(idleLine(saved))
+    } else {
+      void scanOnce($, SCAN_SESSIONS)
+        .then(async result => {
+          await saveBaseline($, result)
+          if ((await read($, last)) === null && !(await isPaused($))) $.ui.status(idleLine(result))
+        })
+        .catch(() => undefined)
+    }
 
     return next(e)
   })
@@ -324,7 +338,7 @@ export const register: Register = on => {
     if (scanArg !== null) {
       const n = Math.min(200, Math.max(1, Number(scanArg[3] ?? SCAN_SESSIONS)))
       const result = await scanOnce($, n)
-      if (n === SCAN_SESSIONS) await update($, scan, () => result)
+      if (n === SCAN_SESSIONS) await saveBaseline($, result)
       return reply(formatScan(result))
     }
 
@@ -378,7 +392,7 @@ export const register: Register = on => {
 
     // Wording cues in the reply, shown to the person; nothing is sent on them.
     const graded = analyzeAnswer(e.answer, snap.isPushback)
-    const withAnswer: BiasSnapshot = { ...snap, isOpen: false, answerScore: graded.score, answerMarkers: graded.markers, conceded: graded.isCapitulation }
+    const withAnswer: BiasSnapshot = { ...snap, isOpen: false, answerScore: graded.score, answerMarkers: graded.markers }
     await update($, last, () => withAnswer)
     $.ui.status(statusLine(withAnswer, await read($, history), await read($, scan)))
 

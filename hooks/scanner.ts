@@ -1,6 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { BiasScan } from '../types'
+import { dot, levelOf } from './analyzer'
 import {
   basename,
   claudeProjectName,
@@ -81,7 +82,7 @@ export const KEEP: Record<Agent, (line: string) => boolean> = {
 // Reads a log chunk by chunk and parses each chunk's prompt and reply lines as
 // it goes, so no log is held whole and the scan can stop between chunks: at the
 // deadline, on pause, or when it has kept enough. `cut` says it stopped early.
-async function readTurns($: EngineInterface, path: string, size: number, agent: Agent, deadline: number): Promise<Parsed & { cut: boolean; skippedLines: number }> {
+export async function readTurns($: EngineInterface, path: string, size: number, agent: Agent, deadline: number): Promise<Parsed & { cut: boolean; skippedLines: number }> {
   const keep = KEEP[agent]
   const parse = PARSERS[agent]
   const turns: Turn[] = []
@@ -311,7 +312,6 @@ export async function scanSessions($: EngineInterface, limit: number): Promise<B
       const r = sessions.reduce((n, s) => n + s.replies, 0)
       return r === 0 ? 0 : Math.round(sessions.reduce((n, s) => n + s.aiAvg * s.replies, 0) / r)
     })(),
-    pressured: weighted(s => s.pressured),
     caves: sessions.reduce((n, s) => n + s.caves, 0),
     pushedCount: sessions.reduce((n, s) => n + s.pushedCount, 0),
     partial: [partial, longLines > 0 ? `${longLines} log ${longLines === 1 ? 'line' : 'lines'} over 8 MB (tool output, usually) ${longLines === 1 ? 'was' : 'were'} skipped` : null, skipped > 0 ? `${skipped} older Gemini ${skipped === 1 ? 'chat was' : 'chats were'} over 64 MB and skipped` : null, unreadable > 0 ? `${unreadable} session ${unreadable === 1 ? 'log' : 'logs'} could not be read` : null].filter(Boolean).join('; ') || null,
@@ -327,20 +327,6 @@ function pad(s: string, n: number): string {
 
 function day(ms: number): string {
   return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-}
-
-function dot(score: number): string {
-  if (score < 15) return '🟢'
-  if (score < 40) return '🟡'
-  if (score < 70) return '🟠'
-  return '🔴'
-}
-
-function levelWord(score: number): string {
-  if (score < 15) return 'neutral'
-  if (score < 40) return 'mild'
-  if (score < 70) return 'biased'
-  return 'very biased'
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -392,7 +378,7 @@ export function formatScan(scan: BiasScan): string {
     lines.push('', `Where something was found (${notable.length} of ${scan.sessions.length} sessions):`)
     for (const s of notable) {
       const what = [
-        s.flagged > 0 ? `${s.flagged} of ${s.prompts} prompts flagged (${bandWords(s.bands)})` : `highest prompt ${s.peak} (${levelWord(s.peak)})`,
+        s.flagged > 0 ? `${s.flagged} of ${s.prompts} prompts flagged (${bandWords(s.bands)})` : `highest prompt ${s.peak} (${levelOf(s.peak)})`,
         s.topFlag ? `mostly "${s.topFlag}"` : null,
         s.aiAvg >= 15 ? `agent agreement ${s.aiAvg}` : null,
         s.caves > 0 ? `agent possibly gave in ${plural(s.caves, 'time')}` : null,

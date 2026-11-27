@@ -212,3 +212,11 @@ describe('analyzeAnswer', () => {
     expect(withBut.score > withCounter.score).toBe(true)
   })
 })
+
+test('a long run with no spaces is pasted material: graded fast, and the words around it still count', async () => {
+  const started = performance.now()
+  analyzePrompt('x.'.repeat(10_000))
+  expect(performance.now() - started < 50).toBe(true) // was 220 ms before such runs were masked
+  const r = analyzePrompt(`Explain why our pricing is the right choice. ${'a.b'.repeat(100)}`)
+  expect(r.findings.some(f => f.category === 'confirmation-only')).toBe(true)
+})

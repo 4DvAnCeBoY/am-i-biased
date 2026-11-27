@@ -9,14 +9,14 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On, PromptDecoration } from 'claude-code'
 
 import type { DraftHint } from '../types'
-import { analyzePrompt, MAX_GRADE_CHARS, SHOW_AT, SINGLE_QUOTED_SOURCE } from './analyzer'
+import { analyzePrompt, dot, MAX_GRADE_CHARS, SHOW_AT, SINGLE_QUOTED_SOURCE } from './analyzer'
 import { callsUsed, isOn, isPaused, isPlainProse, MAX_SEND_CHARS, MODEL_BUDGET, settingsVersion } from './gate'
 import { rephrase } from './rephrase'
 
 const draft = atom({ plugin: 'am-i-biased', key: 'draft' } as const, null, { shape: 'draft-6' })
 // The session's last graded prompt, the same value register.ts writes (same
 // plugin, key and shape tag).
-const last = atom({ plugin: 'am-i-biased', key: 'last' } as const, null, { shape: 'last-10' })
+const last = atom({ plugin: 'am-i-biased', key: 'last' } as const, null, { shape: 'last-11' })
 const dismissed = atom({ plugin: 'am-i-biased', key: 'dismissed' } as const, null)
 
 const MIN_WORDS = 4
@@ -31,12 +31,6 @@ const written = new Map<string, string | null>()
 // Rewrites on their way, by settings version and draft.
 const inflight = new Set<string>()
 let pause: { cancel: () => void } | null = null
-
-function dot(score: number): string {
-  if (score < 40) return '🟡'
-  if (score < 70) return '🟠'
-  return '🔴'
-}
 
 // Where each finding's words sit in the draft, for underlining.
 // Quoted and code regions, blanked to spaces of the same length, so an

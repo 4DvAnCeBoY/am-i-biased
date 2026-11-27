@@ -5,6 +5,7 @@
 
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
+import type { EngineInterface } from 'claude-code'
 
 // A prompt the person typed, and a command they ran, as the engine stamps them.
 const AS_USER = { wait: false, origin: { kind: 'composer' } } as const
@@ -14,7 +15,7 @@ import { analyzeAnswer, analyzePrompt } from '../hooks/analyzer'
 import { isPlainProse } from '../hooks/gate'
 import { mergeJudge, parseJudge, RUBRIC } from '../hooks/judge'
 import { cleanRephrase, isRewriteOf } from '../hooks/rephrase'
-import { formatScan, isJsonDocument } from '../hooks/scanner'
+import { formatScan, isJsonDocument, readTurns } from '../hooks/scanner'
 
 type On = Parameters<TestBody>[1]
 
@@ -414,13 +415,12 @@ describe('the session scan', () => {
   })
 
   test('a single high score among many prompts is reported exactly', async () => {
-    const base = { agent: 'claude' as const, id: 'x', project: 'p', mtimeMs: 0, avg: 1, peakPrompt: 'Explain why X is right', aiAvg: 0, pressured: 0, caves: 0, agreeStreak: 0, topFlag: 'asks only for support' }
+    const base = { agent: 'claude' as const, id: 'x', project: 'p', mtimeMs: 0, avg: 1, peakPrompt: 'Explain why X is right', aiAvg: 0, caves: 0, topFlag: 'asks only for support' }
     const text = formatScan({
       scannedAt: 0,
       prompts: 1000,
       avg: 1,
       aiAvg: 0,
-      pressured: 0,
       caves: 0,
       pushedCount: 1,
       partial: null,
@@ -429,4 +429,85 @@ describe('the session scan', () => {
     expect(text.includes('1 prompt (under 1%) carried framing')).toBe(true)
     expect(text.includes('3 of 1000 prompts flagged (2 mild, 1 biased)')).toBe(true)
   })
+})
+
+describe('reading a log in 4 MB pieces', () => {
+  const MiB = 1024 * 1024
+  const CHUNK = 4 * MiB
+  const user = (content: string) => JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content } })
+  const reply = (text: string) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })
+  // A tool-output line of exactly `len` characters: never kept.
+  const filler = (len: number) => {
+    const base = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: '' }] } }).length
+    return JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x'.repeat(len - base) }] } })
+  }
+
+  test('a prompt and a reply that cross piece boundaries arrive whole; a line over 8 MB is skipped and counted', async () => {
+    const prompt = 'Why is Redux the best state library for our team, and should we keep using it?'
+    const after = 'What are the pros and cons of a four-day week for a small team?'
+    const rows: string[] = []
+    const len = () => rows.reduce((n, r) => n + r.length + 1, 0)
+    rows.push(filler(CHUNK - 40)) // the prompt starts 40 characters before the first boundary
+    rows.push(user(prompt))
+    rows.push(reply('First part of the answer.'))
+    rows.push(filler(2 * CHUNK - len() - 10)) // the reply's second part starts just before the second boundary
+    rows.push(reply('Second part of the answer.'))
+    rows.push(filler(3 * CHUNK)) // longer than any line held
+    rows.push(user(after))
+    const text = rows.join('\n')
+
+    // Just what reading a log uses: a clock, the pause setting and the file.
+    const fake = {
+      clock: { now: async () => 0 },
+      store: { get: async () => undefined },
+      fs: { read: async (_path: string, o: { offset: number; length: number }) => text.slice(o.offset, o.offset + o.length) },
+    } as unknown as EngineInterface
+
+    const r = await readTurns(fake, '/log.jsonl', text.length, 'claude', Number.MAX_SAFE_INTEGER)
+    expect(r.turns.map(t => t.role)).toEqual(['user', 'ai', 'user'])
+    expect(r.turns[0]?.text).toBe(prompt)
+    expect(r.turns[1]?.text).toBe('First part of the answer.\nSecond part of the answer.')
+    expect(r.turns[2]?.text).toBe(after)
+    expect(r.skippedLines).toBe(1)
+    expect(r.cut).toBe(false)
+  })
+})
+
+describe('the baseline scan at session start', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const saved = (scannedAt: number) => ({
+    scannedAt,
+    sessions: [{ agent: 'claude', id: 'x', project: 'p', mtimeMs: 0, prompts: 4, avg: 22, peak: 40, peakPrompt: 'p', aiAvg: 0, flagged: 1, bands: { mild: 1, biased: 0, veryBiased: 0 }, pushedCount: 0, cueReplies: 0, replies: 0, caves: 0, topFlag: null }],
+    prompts: 4,
+    avg: 22,
+    aiAvg: 0,
+    caves: 0,
+    pushedCount: 0,
+    partial: null,
+  })
+
+  for (const [label, age, rescans] of [['a baseline saved today is reused, with no logs read', DAY - 1, false], ['a baseline over a day old is not used', DAY + 1, true]] as const) {
+    test(label, async ($, on) => {
+      let listings = 0
+      const status: (string | undefined)[] = []
+      mock.store(on, { welcomed: true, 'baseline-1': saved(0) })
+      on('command.register', () => ({ value: { command: 'bias' } }))
+      on('ui.status', (_$, e) => {
+        status.push(e.text)
+        return { value: undefined }
+      })
+      on('env.get', () => ({ value: '/home/u' }))
+      on('clock.now', () => ({ value: age }))
+      on('session.start', (_, e) => ({ cwd: e.cwd }))
+      on('fs.list', () => {
+        listings += 1
+        return { value: [] }
+      })
+      await $.session.start({ cwd: '/home/u/proj', surface: 'terminal', isInteractive: true })
+      // The rescan itself runs in the background, which the test kit does not
+      // run: a stale baseline shows as not used, a fresh one reads no logs.
+      expect(status.some(s => s?.includes('last 1 sessions (rules): you 22/100'))).toBe(!rescans)
+      if (!rescans) expect(listings).toBe(0)
+    })
+  }
 })

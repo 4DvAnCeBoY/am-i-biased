@@ -65,7 +65,7 @@ describe('scoreSession', () => {
     )
     expect(s?.prompts).toBe(2)
     expect(s?.caves).toBe(1)
-    expect((s?.pressured ?? 0) > 0).toBe(true)
+    expect((s?.pushedCount ?? 0) > 0).toBe(true)
   })
 
   test('a session with nothing to grade is left out', async () => {

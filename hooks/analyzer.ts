@@ -121,6 +121,9 @@ export type OwnWords = { text: string; hadEvidence: boolean }
 const PROSE_EVIDENCE =
   /\b(i (ran|tested|measured|checked|benchmarked|reproduced|profiled|timed|traced|bisected|verified)|we (ran|tested|measured|checked|benchmarked)|the (docs|documentation|spec|rfc|changelog|logs?|output|error|test|benchmark|profile|trace) (says?|shows?|states?|lists?|reports?)|here'?s the (error|output|log|trace)|line \d+|version \d|v\d+\.\d+|\d+(\.\d+)? ?(ms|s|sec|seconds|mb|gb|kb|%|requests?|rps|qps))\b/i
 
+// Backticks stay out of the run, so a code fence glued to it is still seen.
+const LONG_TOKEN = /[^\s`]{200,}/g
+
 export function ownWords(input: string): OwnWords {
   let hadEvidence = false
   const mark = (re: RegExp, text: string) =>
@@ -129,7 +132,11 @@ export function ownWords(input: string): OwnWords {
       return ' '
     })
 
-  let text = mark(PASTED, input)
+  // A run of 200+ characters with no space is pasted material (a token, a
+  // minified line), never typed words; masked first, since some patterns below
+  // slow down sharply on one (measured: 20,000 characters of "x." took 220 ms).
+  let text = mark(LONG_TOKEN, input)
+  text = mark(PASTED, text)
   text = mark(FENCED, text)
   text = mark(URL, text)
   text = mark(FILE_LINE, text)
@@ -438,6 +445,11 @@ export function levelOf(score: number): Level {
   if (score < 40) return 'mild'
   if (score < 70) return 'biased'
   return 'very biased'
+}
+
+// The level's colour, wherever a score is shown.
+export function dot(score: number): string {
+  return { neutral: '🟢', mild: '🟡', biased: '🟠', 'very biased': '🔴' }[levelOf(score)]
 }
 
 // Points add with diminishing returns: one strong signal lands around 40,

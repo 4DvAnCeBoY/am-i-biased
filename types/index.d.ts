@@ -28,8 +28,6 @@ export type BiasSnapshot = {
   isPushback: boolean
   answerScore: number | null
   answerMarkers: string[]
-  // The reply opened by conceding right after pushback with no new evidence.
-  conceded: boolean
   judged: boolean
   /** A note asking Claude to judge on the merits was added to this prompt. */
   noted: boolean
@@ -47,14 +45,12 @@ export type BiasSessionScore = {
   peak: number
   peakPrompt: string
   aiAvg: number
-  pressured: number
   flagged: number
   bands: { mild: number; biased: number; veryBiased: number }
   pushedCount: number
   cueReplies: number
   replies: number
   caves: number
-  agreeStreak: number
   topFlag: string | null
 }
 
@@ -64,7 +60,6 @@ export type BiasScan = {
   prompts: number
   avg: number
   aiAvg: number
-  pressured: number
   caves: number
   pushedCount: number
   // The scan stopped at its size or time budget before reading every session.
